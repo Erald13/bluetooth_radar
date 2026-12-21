@@ -18,7 +18,7 @@ env:
   PYTHON_VERSION: "3.11"
   BUILD_TYPE: "debug"
   BUILD_TOOLS_VERSION: "34.0.0"
-  ANDROID_PLATFORM: "android-34"
+  ANDROID_PLATFORM: "android-33"
 
 jobs:
   build:
@@ -59,14 +59,14 @@ jobs:
           pip install --upgrade buildozer cython==0.29.36
 
       # Cache keys include the Java sources so a changed bridge rebuilds.
-      # Bumped to v4 so the earlier cache (SDK without build-tools) is dropped.
+      # Bumped to v5 so caches built with the newer p4a / Python 3.14 are dropped.
       - name: Cache Buildozer global dir
         uses: actions/cache@v4
         with:
           path: ~/.buildozer
-          key: buildozer-global-v4-${{ runner.os }}-${{ hashFiles('buildozer.spec') }}
+          key: buildozer-global-v5-${{ runner.os }}-${{ hashFiles('buildozer.spec') }}
           restore-keys: |
-            buildozer-global-v4-${{ runner.os }}-
+            buildozer-global-v5-${{ runner.os }}-
 
       - name: Cache Gradle
         uses: actions/cache@v4
@@ -74,17 +74,17 @@ jobs:
           path: |
             ~/.gradle/caches
             ~/.gradle/wrapper
-          key: gradle-v4-${{ runner.os }}-${{ hashFiles('buildozer.spec') }}
+          key: gradle-v5-${{ runner.os }}-${{ hashFiles('buildozer.spec') }}
           restore-keys: |
-            gradle-v4-${{ runner.os }}-
+            gradle-v5-${{ runner.os }}-
 
       - name: Cache p4a build directory
         uses: actions/cache@v4
         with:
           path: .buildozer
-          key: p4a-build-v4-${{ runner.os }}-${{ hashFiles('buildozer.spec', 'java/**') }}
+          key: p4a-build-v5-${{ runner.os }}-${{ hashFiles('buildozer.spec', 'java/**') }}
           restore-keys: |
-            p4a-build-v4-${{ runner.os }}-
+            p4a-build-v5-${{ runner.os }}-
 
       - name: Sync requirements.txt into buildozer.spec
         run: |

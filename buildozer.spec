@@ -24,7 +24,7 @@ version = 1.0.0
 #   kivy      — UI / KV engine
 #   pyjnius   — Java bridge (BluetoothLeScanner, permissions, storage)
 #   android   — android.permissions + android.storage helper modules
-requirements = python3,kivy,pyjnius,android
+requirements = python3==3.11.5,hostpython3==3.11.5,kivy==2.3.0,pyjnius,android
 
 # ---- Java sources ----
 # java/org/btradar/BleScanCallback.java (+ BleListener.java) is a concrete
@@ -50,14 +50,16 @@ icon.filename = %(source.dir)s/assets/icons/radar_icon.png
 android.permissions = android.permission.BLUETOOTH_SCAN,android.permission.BLUETOOTH_CONNECT,android.permission.ACCESS_FINE_LOCATION,(name=android.permission.BLUETOOTH;maxSdkVersion=30),(name=android.permission.BLUETOOTH_ADMIN;maxSdkVersion=30)
 
 # ---- Modern Android target ----
-android.api = 34
+android.api = 33
 android.minapi = 24
 android.ndk_api = 24
 android.archs = arm64-v8a, armeabi-v7a
 
-# Let buildozer pick the NDK matching android.api. If your buildozer is
-# old and fails, uncomment and bump as needed:
-# android.ndk = 25b
+# Pinned: the newest python-for-android needs Python 3.14 and fails on pip
+# modules. This tested combination (p4a 2024.01.21 + NDK 25b + Kivy 2.3.0)
+# builds Python 3.11 apps reliably.
+android.ndk = 25b
+p4a.branch = v2024.01.21
 
 # Allow Android auto-backup of the app's private label/favorites store.
 android.allow_backup = True
