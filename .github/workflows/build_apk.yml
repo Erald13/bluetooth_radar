@@ -17,6 +17,8 @@ concurrency:
 env:
   PYTHON_VERSION: "3.11"
   BUILD_TYPE: "debug"
+  BUILD_TOOLS_VERSION: "34.0.0"
+  ANDROID_PLATFORM: "android-34"
 
 jobs:
   build:
@@ -57,13 +59,14 @@ jobs:
           pip install --upgrade buildozer cython==0.29.36
 
       # Cache keys include the Java sources so a changed bridge rebuilds.
+      # Bumped to v4 so the earlier cache (SDK without build-tools) is dropped.
       - name: Cache Buildozer global dir
         uses: actions/cache@v4
         with:
           path: ~/.buildozer
-          key: buildozer-global-v3-${{ runner.os }}-${{ hashFiles('buildozer.spec') }}
+          key: buildozer-global-v4-${{ runner.os }}-${{ hashFiles('buildozer.spec') }}
           restore-keys: |
-            buildozer-global-v3-${{ runner.os }}-
+            buildozer-global-v4-${{ runner.os }}-
 
       - name: Cache Gradle
         uses: actions/cache@v4
@@ -71,17 +74,17 @@ jobs:
           path: |
             ~/.gradle/caches
             ~/.gradle/wrapper
-          key: gradle-v3-${{ runner.os }}-${{ hashFiles('buildozer.spec') }}
+          key: gradle-v4-${{ runner.os }}-${{ hashFiles('buildozer.spec') }}
           restore-keys: |
-            gradle-v3-${{ runner.os }}-
+            gradle-v4-${{ runner.os }}-
 
       - name: Cache p4a build directory
         uses: actions/cache@v4
         with:
           path: .buildozer
-          key: p4a-build-v3-${{ runner.os }}-${{ hashFiles('buildozer.spec', 'java/**') }}
+          key: p4a-build-v4-${{ runner.os }}-${{ hashFiles('buildozer.spec', 'java/**') }}
           restore-keys: |
-            p4a-build-v3-${{ runner.os }}-
+            p4a-build-v4-${{ runner.os }}-
 
       - name: Sync requirements.txt into buildozer.spec
         run: |
@@ -104,11 +107,49 @@ jobs:
               rm -rf "$SDK"
             else
               echo "SDK looks complete at $SDK"
-              "$SDK/tools/bin/sdkmanager" --version 2>/dev/null || true
             fi
           else
             echo "No SDK cached; Buildozer will download it"
           fi
+
+      # Buildozer picks the newest build-tools it can see, which can be a
+      # release candidate (e.g. 38.0.0rc2) that sdkmanager cannot install.
+      # That leaves no build-tools and no aidl. Install a stable version
+      # first so Buildozer finds it and does not go looking for the newest.
+      - name: Pre-install stable Android build-tools
+        run: |
+          set +o pipefail
+          SDK="$HOME/.buildozer/android/platform/android-sdk"
+
+          if [ -d "$SDK/build-tools/${BUILD_TOOLS_VERSION}" ]; then
+            echo "build-tools ${BUILD_TOOLS_VERSION} already present"
+            exit 0
+          fi
+
+          # Let Buildozer download and unpack the SDK + NDK. It is expected
+          # to fail at the aidl check; we only need the SDK it extracted.
+          if [ ! -x "$SDK/tools/bin/sdkmanager" ] \
+             && [ ! -x "$SDK/cmdline-tools/latest/bin/sdkmanager" ]; then
+            buildozer -v android debug || true
+          fi
+
+          if [ -x "$SDK/cmdline-tools/latest/bin/sdkmanager" ]; then
+            SDKMGR="$SDK/cmdline-tools/latest/bin/sdkmanager"
+          elif [ -x "$SDK/tools/bin/sdkmanager" ]; then
+            SDKMGR="$SDK/tools/bin/sdkmanager"
+          else
+            echo "ERROR: sdkmanager not found under $SDK"
+            exit 1
+          fi
+
+          yes | "$SDKMGR" --sdk_root="$SDK" --licenses > /dev/null || true
+          "$SDKMGR" --sdk_root="$SDK" \
+            "build-tools;${BUILD_TOOLS_VERSION}" \
+            "platforms;${ANDROID_PLATFORM}" \
+            "platform-tools"
+
+          test -d "$SDK/build-tools/${BUILD_TOOLS_VERSION}"
+          ls "$SDK/build-tools"
 
       - name: Verify project layout
         run: |
