@@ -390,7 +390,11 @@ class AndroidScanner(_BaseScanner):
 
             from jnius import autoclass
             ScanSettings = autoclass("android.bluetooth.le.ScanSettings")
-            builder = ScanSettings.Builder()
+            # pyjnius does not expose nested classes as attributes, so
+            # ScanSettings.Builder fails; load it with its $ name.
+            ScanSettingsBuilder = autoclass(
+                "android.bluetooth.le.ScanSettings$Builder")
+            builder = ScanSettingsBuilder()
             builder.setScanMode(ScanSettings.SCAN_MODE_LOW_LATENCY)
             try:
                 builder.setCallbackType(ScanSettings.CALLBACK_TYPE_ALL_MATCHES)

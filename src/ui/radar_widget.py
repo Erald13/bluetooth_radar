@@ -150,8 +150,8 @@ class RadarWidget(Widget):
 
     # ---- geometry ----
     def _center_and_radius(self):
-        cx = self.width / 2.0
-        cy = self.height / 2.0
+        cx = self.x + self.width / 2.0
+        cy = self.y + self.height / 2.0
         r = max(0.0, min(self.width, self.height) / 2.0 - dp(16))
         return cx, cy, r
 
@@ -313,8 +313,8 @@ class RadarWidget(Widget):
         pad_x, pad_y = dp(12), dp(8)
         pill_w = min(self.width - dp(16), tw + pad_x * 2)
         pill_h = th + pad_y * 2
-        px = (self.width - pill_w) / 2.0
-        py = self.height - pill_h - dp(8)
+        px = self.x + (self.width - pill_w) / 2.0
+        py = self.y + self.height - pill_h - dp(8)
 
         # Background
         self._pill_group.add(Color(0.10, 0.14, 0.20, 0.92))
