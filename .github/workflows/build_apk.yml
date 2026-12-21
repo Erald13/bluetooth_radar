@@ -16,7 +16,7 @@ concurrency:
 
 env:
   PYTHON_VERSION: "3.11"
-  BUILD_TYPE: "debug"   # switch to "release" when you have a keystore
+  BUILD_TYPE: "debug"
 
 jobs:
   build:
@@ -28,10 +28,6 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      # ------------------------------------------------------------------
-      # System dependencies (Ubuntu 24.04 / 26.04 package list).
-      # libtinfo6 replaces libtinfo5 (removed from Ubuntu >= 24.04).
-      # ------------------------------------------------------------------
       - name: Install system dependencies for Buildozer
         run: |
           sudo apt-get update
@@ -43,18 +39,12 @@ jobs:
           sudo update-alternatives --set java /usr/lib/jvm/java-17-openjdk-amd64/bin/java || true
           sudo update-alternatives --set javac /usr/lib/jvm/java-17-openjdk-amd64/bin/javac || true
 
-      # ------------------------------------------------------------------
-      # Rust is required by p4a for a couple of native deps
-      # ------------------------------------------------------------------
       - name: Install Rust (required by p4a)
         run: |
           curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs \
             | sh -s -- -y --default-toolchain stable --profile minimal
           echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
 
-      # ------------------------------------------------------------------
-      # Python + pip caching
-      # ------------------------------------------------------------------
       - name: Set up Python
         uses: actions/setup-python@v5
         with:
@@ -67,15 +57,15 @@ jobs:
           pip install --upgrade buildozer cython==0.29.36
 
       # ------------------------------------------------------------------
-      # Caches — p4a build tree, Gradle, SDK/NDK downloads
+      # Cache keys bumped to v2 to drop the poisoned cache from earlier runs.
       # ------------------------------------------------------------------
       - name: Cache Buildozer global dir
         uses: actions/cache@v4
         with:
           path: ~/.buildozer
-          key: buildozer-global-${{ runner.os }}-${{ hashFiles('buildozer.spec') }}
+          key: buildozer-global-v2-${{ runner.os }}-${{ hashFiles('buildozer.spec') }}
           restore-keys: |
-            buildozer-global-${{ runner.os }}-
+            buildozer-global-v2-${{ runner.os }}-
 
       - name: Cache Gradle
         uses: actions/cache@v4
@@ -83,56 +73,49 @@ jobs:
           path: |
             ~/.gradle/caches
             ~/.gradle/wrapper
-          key: gradle-${{ runner.os }}-${{ hashFiles('buildozer.spec') }}
+          key: gradle-v2-${{ runner.os }}-${{ hashFiles('buildozer.spec') }}
           restore-keys: |
-            gradle-${{ runner.os }}-
+            gradle-v2-${{ runner.os }}-
 
       - name: Cache p4a build directory
         uses: actions/cache@v4
         with:
           path: .buildozer
-          key: p4a-build-${{ runner.os }}-${{ hashFiles('buildozer.spec') }}
+          key: p4a-build-v2-${{ runner.os }}-${{ hashFiles('buildozer.spec') }}
           restore-keys: |
-            p4a-build-${{ runner.os }}-
+            p4a-build-v2-${{ runner.os }}-
 
-      # ------------------------------------------------------------------
-      # Sync requirements.txt -> buildozer.spec
-      # ------------------------------------------------------------------
       - name: Sync requirements.txt into buildozer.spec
         run: |
           if [ -f requirements.txt ]; then
             REQS=$(grep -vE '^\s*(#|$)' requirements.txt | tr '\n' ',' | sed 's/,*$//')
             if [ -n "$REQS" ]; then
-              echo "Syncing requirements: $REQS"
               sed -i "s|^requirements =.*|requirements = $REQS|" buildozer.spec
             fi
           fi
-          grep -E '^(requirements|android\.api|android\.minapi|android\.ndk_api|orientation|p4a\.hook|android\.accept_sdk_license)' buildozer.spec || true
 
       # ------------------------------------------------------------------
-      # Pre-accept Android SDK licenses.
-      # Primary fix is `android.accept_sdk_license = True` in buildozer.spec.
-      # This step is belt-and-braces so the build can never stall on the
-      # interactive "Accept? (y/N)" prompt.
+      # Remove an incomplete Android SDK from the cache before Buildozer
+      # runs. Buildozer only checks that the directory exists — a stub
+      # created by a previous step makes it skip the download and then
+      # fail on the missing sdkmanager binary.
       # ------------------------------------------------------------------
-      - name: Pre-accept Android SDK licenses
+      - name: Clean incomplete Android SDK
         run: |
-          export ANDROID_SDK_ROOT="$HOME/.buildozer/android/platform/android-sdk"
-          mkdir -p "$ANDROID_SDK_ROOT/licenses"
+          SDK="$HOME/.buildozer/android/platform/android-sdk"
+          if [ -d "$SDK" ]; then
+            if [ ! -x "$SDK/tools/bin/sdkmanager" ] \
+               && [ ! -x "$SDK/cmdline-tools/latest/bin/sdkmanager" ]; then
+              echo "Removing incomplete SDK at $SDK"
+              rm -rf "$SDK"
+            else
+              echo "SDK looks complete at $SDK"
+              "$SDK/tools/bin/sdkmanager" --version 2>/dev/null || true
+            fi
+          else
+            echo "No SDK cached; Buildozer will download it"
+          fi
 
-          printf '\n8933bad161af4b6a5b573652ffc7aaf3aee85a47' >  "$ANDROID_SDK_ROOT/licenses/android-sdk-license"
-          printf '\nd56f5187479451eabf01fb78af6dfcb131b33910' > "$ANDROID_SDK_ROOT/licenses/android-sdk-preview-license"
-          printf '\n84831b9409646a918e30573bab4c9c91346d8abd' > "$ANDROID_SDK_ROOT/licenses/google-tv-preview-license"
-
-          for sm in \
-            "$ANDROID_SDK_ROOT/cmdline-tools/latest/bin/sdkmanager" \
-            "$ANDROID_SDK_ROOT/tools/bin/sdkmanager"; do
-            [ -x "$sm" ] && yes | "$sm" --licenses >/dev/null 2>&1 || true
-          done
-
-      # ------------------------------------------------------------------
-      # Fail fast if the project layout or spec options are wrong
-      # ------------------------------------------------------------------
       - name: Verify project layout
         run: |
           set -e
@@ -147,14 +130,10 @@ jobs:
           }
           echo "Layout OK"
 
-      # ------------------------------------------------------------------
-      # Build
-      # ------------------------------------------------------------------
       - name: Build APK (debug)
         if: env.BUILD_TYPE == 'debug'
         run: |
           set -o pipefail
-          export APP_ANDROID_ACCEPT_SDK_LICENSE=1
           buildozer -v android debug 2>&1 | tee build.log
 
       - name: Build APK (release)
@@ -166,12 +145,8 @@ jobs:
           P4A_RELEASE_KEYALIAS_PASSWD: ${{ secrets.P4A_RELEASE_KEYALIAS_PASSWD }}
         run: |
           set -o pipefail
-          export APP_ANDROID_ACCEPT_SDK_LICENSE=1
           buildozer -v android release 2>&1 | tee build.log
 
-      # ------------------------------------------------------------------
-      # Artifacts — uploaded even on failure so the log is downloadable
-      # ------------------------------------------------------------------
       - name: Upload APK
         if: always()
         uses: actions/upload-artifact@v4
@@ -192,9 +167,6 @@ jobs:
           if-no-files-found: ignore
           retention-days: 14
 
-      # ------------------------------------------------------------------
-      # Quick verification — print APK metadata in the run log
-      # ------------------------------------------------------------------
       - name: Inspect built APK
         if: success()
         run: |
@@ -206,21 +178,3 @@ jobs:
               "$AAPT" dump badging "$APK" 2>/dev/null | head -n 20 || true
             fi
           fi
-
-      # ------------------------------------------------------------------
-      # Run summary
-      # ------------------------------------------------------------------
-      - name: Write summary
-        if: success()
-        run: |
-          {
-            echo "### Build result"
-            echo ""
-            echo "- Type: \`${{ env.BUILD_TYPE }}\`"
-            echo "- Python: \`${{ env.PYTHON_VERSION }}\`"
-            echo "- Runner: \`${{ runner.os }}\`"
-            APK=$(ls bin/*.apk 2>/dev/null | head -n1 || true)
-            if [ -n "$APK" ]; then
-              echo "- APK: \`$APK\` ($(du -h "$APK" | cut -f1))"
-            fi
-          } >> "$GITHUB_STEP_SUMMARY"
