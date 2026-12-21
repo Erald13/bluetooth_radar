@@ -1,0 +1,210 @@
+#:import dp kivy.metrics.dp
+#:import sp kivy.metrics.sp
+#:import app_config src.app_config
+#:import DeviceRow src.ui.screens.DeviceRow
+#:import SquareAnchor src.ui.screens.SquareAnchor
+#:import RadarWidget src.ui.screens.RadarWidget
+
+
+# --------------------------- filter chip ---------------------------
+<FilterChip@ToggleButton>:
+    size_hint: (None, 1)
+    width: dp(84)
+    background_normal: ''
+    background_down: ''
+    background_color: (0, 0, 0, 0)
+    color: app_config.COLOR_TEXT_DIM
+    font_size: sp(13)
+
+
+# --------------------------- device row ---------------------------
+<DeviceRow>:
+    size_hint_y: None
+    height: dp(58)
+    orientation: 'horizontal'
+    padding: dp(12), dp(6)
+    spacing: dp(10)
+    canvas.before:
+        Color:
+            rgba: app_config.COLOR_SURFACE_ALT
+        Rectangle:
+            pos: self.pos
+            size: self.size
+    Label:
+        text: root.name
+        color: app_config.COLOR_TEXT
+        font_size: sp(14)
+        bold: True
+        size_hint_x: 0.55
+        halign: 'left'
+        valign: 'middle'
+        text_size: self.size
+        shorten: True
+        shorten_from: 'right'
+    Label:
+        text: root.address
+        color: app_config.COLOR_TEXT_DIM
+        font_size: sp(11)
+        size_hint_x: 0.30
+        halign: 'left'
+        valign: 'middle'
+        text_size: self.size
+    Label:
+        text: '%s\n%d dBm' % (root.strength_label, root.rssi)
+        color: app_config.COLOR_PRIMARY
+        font_size: sp(11)
+        halign: 'right'
+        valign: 'middle'
+        text_size: self.size
+        size_hint_x: 0.15
+
+
+# --------------------------- main screen ---------------------------
+<RadarScreen>:
+    BoxLayout:
+        orientation: 'vertical'
+        size_hint: (1, 1)
+        canvas.before:
+            Color:
+                rgba: app_config.COLOR_BG
+            Rectangle:
+                pos: self.pos
+                size: self.size
+
+        # ================= HEADER =================
+        # Height includes root.safe_top; padding pushes content
+        # below the status bar.
+        BoxLayout:
+            id: header
+            orientation: 'horizontal'
+            size_hint: (1, None)
+            height: root.header_height
+            padding: dp(16), root.safe_top + dp(8), dp(16), dp(8)
+            spacing: dp(8)
+            canvas.before:
+                Color:
+                    rgba: app_config.COLOR_SURFACE
+                Rectangle:
+                    pos: self.pos
+                    size: self.size
+
+            Label:
+                text: 'BT Radar'
+                color: app_config.COLOR_TEXT
+                font_size: sp(20)
+                bold: True
+                size_hint_x: 1
+                halign: 'left'
+                valign: 'middle'
+                text_size: self.size
+
+            Label:
+                text: 'Vivo Y27'
+                color: app_config.COLOR_TEXT_DIM
+                font_size: sp(12)
+                size_hint_x: None
+                width: dp(70)
+                halign: 'right'
+                valign: 'middle'
+                text_size: self.size
+
+        # ================= RADAR =================
+        # Takes remaining vertical space; SquareAnchor forces its child
+        # square (side = min(avail_w, avail_h) after padding).
+        SquareAnchor:
+            id: radar_zone
+            anchor_x: 'center'
+            anchor_y: 'center'
+            padding: dp(12)
+            size_hint: (1, 1)
+
+            RadarWidget:
+                id: radar
+                size_hint: (None, None)
+                size: (dp(200), dp(200))   # fallback until first relayout
+
+        # ================= FILTER BAR =================
+        BoxLayout:
+            id: filter_bar
+            orientation: 'horizontal'
+            size_hint: (1, None)
+            height: app_config.FILTER_BAR_HEIGHT
+            padding: dp(12), dp(4)
+            spacing: dp(8)
+            canvas.before:
+                Color:
+                    rgba: app_config.COLOR_SURFACE
+                Rectangle:
+                    pos: self.pos
+                    size: self.size
+
+            FilterChip:
+                text: 'ALL'
+                state: 'down'
+            FilterChip:
+                text: 'NEAR'
+            FilterChip:
+                text: 'MID'
+            FilterChip:
+                text: 'FAR'
+
+        # ================= DEVICE LIST (collapsible) =================
+        # Bottom padding = root.safe_bottom keeps the handle and rows
+        # clear of the gesture bar when expanded.
+        BoxLayout:
+            id: list_panel
+            orientation: 'vertical'
+            size_hint: (1, None)
+            height: root.list_panel_height
+            padding: 0, 0, 0, root.safe_bottom
+            canvas.before:
+                Color:
+                    rgba: app_config.COLOR_SURFACE
+                Rectangle:
+                    pos: self.pos
+                    size: self.size
+
+            # ---- collapse / expand handle ----
+            Button:
+                size_hint: (1, None)
+                height: app_config.LIST_COLLAPSED_HEIGHT
+                text: ('Devices  ▼' if root.list_expanded else 'Devices  ▲')
+                on_release: root.toggle_list()
+                background_normal: ''
+                background_color: app_config.COLOR_SURFACE_ALT
+                color: app_config.COLOR_TEXT
+                font_size: sp(13)
+                bold: True
+
+            # ---- bounded scrollable list ----
+            ScrollView:
+                id: list_scroll
+                size_hint: (1, 1)
+                do_scroll_x: False
+                do_scroll_y: True
+                bar_width: dp(4)
+                bar_color: app_config.COLOR_PRIMARY
+                bar_inactive_color: (0.3, 0.3, 0.3, 0.5)
+                scroll_type: ['bars', 'content']
+
+                BoxLayout:
+                    id: device_list
+                    orientation: 'vertical'
+                    size_hint: (1, None)
+                    height: self.minimum_height
+                    spacing: dp(6)
+                    padding: dp(10), dp(6)
+
+                    # Demo rows — real rows are pushed in by device_list.py
+                    DeviceRow:
+                        name: 'Demo Band'
+                        address: 'AA:BB:CC:11:22:33'
+                        rssi: -58
+                    DeviceRow:
+                        name: 'BT Speaker'
+                        address: 'AA:BB:CC:44:55:66'
+                        rssi: -73
+                    DeviceRow:
+                        name: 'Fitness Watch'
+                        address: 'AA:BB:CC:77:88:99'
+                        rssi: -88
