@@ -5,6 +5,10 @@ title = BT Radar
 package.name = btradar
 package.domain = com.vivoy27
 
+
+# Automatically accept Android SDK license agreements.
+android.accept_sdk_license = True
+
 # ---- Source ----
 source.dir = .
 source.include_exts = py,png,jpg,jpeg,kv,atlas,ttf,otf,json,txt,md
