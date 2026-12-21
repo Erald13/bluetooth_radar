@@ -1,48 +1,209 @@
-name: Build Android APK
+name: Build APK
 
 on:
-  workflow_dispatch:
   push:
-    branches: [ main ]
+    branches: [ main, master ]
+    paths-ignore:
+      - 'README.md'
+      - '**.md'
+  pull_request:
+    branches: [ main, master ]
+  workflow_dispatch:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  PYTHON_VERSION: "3.11"
+  BUILD_TYPE: "debug"   # switch to "release" when you have a keystore
 
 jobs:
   build:
-    runs-on: ubuntu-latest
+    name: Build Android APK
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Set up Python
-        uses: actions/setup-python@v5
-        with:
-          python-version: "3.11"
-
+      # ------------------------------------------------------------------
+      # System dependencies — Ubuntu 24.04 / 26.04 package list.
+      # NOTE: libtinfo5 does not exist on Ubuntu >= 24.04. Use libtinfo6.
+      # ------------------------------------------------------------------
       - name: Install system dependencies for Buildozer
         run: |
           sudo apt-get update
           sudo apt-get install -y \
-            git zip unzip openjdk-17-jdk python3-pip autoconf libtool pkg-config \
-            zlib1g-dev libncurses5-dev libncursesw5-dev libtinfo5 cmake libffi-dev libssl-dev
+            git zip unzip openjdk-17-jdk python3-pip python3-virtualenv \
+            autoconf libtool pkg-config zlib1g-dev \
+            libncurses5-dev libncursesw5-dev libtinfo6 cmake libffi-dev \
+            libssl-dev automake autopoint gettext
 
-      - name: Cache Buildozer & Android SDK/NDK
+          # Buildozer docs also flag these as required on recent images
+          sudo apt-get install -y libltdl-dev ffmpeg || true
+
+          # Ensure JDK 17 is the active toolchain
+          sudo update-alternatives --set java /usr/lib/jvm/java-17-openjdk-amd64/bin/java || true
+          sudo update-alternatives --set javac /usr/lib/jvm/java-17-openjdk-amd64/bin/javac || true
+
+      # ------------------------------------------------------------------
+      # Rust is required by p4a for a couple of native deps
+      # ------------------------------------------------------------------
+      - name: Install Rust (required by p4a)
+        run: |
+          curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs \
+            | sh -s -- -y --default-toolchain stable --profile minimal
+          echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
+
+      # ------------------------------------------------------------------
+      # Python + pip caching
+      # ------------------------------------------------------------------
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+          cache: 'pip'
+
+      - name: Install Python build deps
+        run: |
+          python -m pip install --upgrade pip setuptools wheel
+          pip install --upgrade buildozer cython==0.29.36
+
+      # ------------------------------------------------------------------
+      # Caches — the slow bits are p4a's build tree, Gradle, and the
+      # downloaded Android SDK/NDK. Cache them across runs.
+      # ------------------------------------------------------------------
+      - name: Cache Buildozer global dir (SDK/NDK/p4a downloads)
         uses: actions/cache@v4
         with:
           path: |
             ~/.buildozer
-            ~/.gradle
-          key: buildozer-${{ runner.os }}-${{ hashFiles('buildozer.spec') }}
+          key: buildozer-global-${{ runner.os }}-${{ hashFiles('buildozer.spec') }}
+          restore-keys: |
+            buildozer-global-${{ runner.os }}-
 
-      - name: Install Buildozer & Cython
+      - name: Cache Gradle
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.gradle/caches
+            ~/.gradle/wrapper
+          key: gradle-${{ runner.os }}-${{ hashFiles('buildozer.spec') }}
+          restore-keys: |
+            gradle-${{ runner.os }}-
+
+      - name: Cache p4a build directory
+        uses: actions/cache@v4
+        with:
+          path: .buildozer
+          key: p4a-build-${{ runner.os }}-${{ hashFiles('buildozer.spec') }}
+          restore-keys: |
+            p4a-build-${{ runner.os }}-
+
+      # ------------------------------------------------------------------
+      # Sync requirements.txt -> buildozer.spec (buildozer ignores
+      # requirements.txt, so keep them in sync automatically).
+      # ------------------------------------------------------------------
+      - name: Sync requirements.txt into buildozer.spec
         run: |
-          python -m pip install --upgrade pip wheel setuptools
-          pip install --upgrade buildozer cython==0.29.36
+          if [ -f requirements.txt ]; then
+            REQS=$(grep -vE '^\s*(#|$)' requirements.txt | tr '\n' ',' | sed 's/,*$//')
+            if [ -n "$REQS" ]; then
+              echo "Syncing requirements: $REQS"
+              sed -i "s|^requirements =.*|requirements = $REQS|" buildozer.spec
+            fi
+          fi
+          grep -E '^(requirements|android\.api|android\.minapi|android\.ndk_api|orientation|p4a\.hook)' buildozer.spec || true
 
-      - name: Build debug APK
-        working-directory: bt_radar_vivo_y27
-        run: buildozer android debug
+      # ------------------------------------------------------------------
+      # Sanity check the project layout before the expensive build
+      # ------------------------------------------------------------------
+      - name: Verify project layout
+        run: |
+          set -e
+          test -f buildozer.spec
+          test -f src/main.py
+          test -f src/ui/radar_theme.kv
+          test -f assets/icons/radar_icon.png
+          test -f hooks.py
+          echo "Layout OK"
 
-      - name: Upload APK artifact
+      # ------------------------------------------------------------------
+      # Build
+      # ------------------------------------------------------------------
+      - name: Build APK (debug)
+        if: env.BUILD_TYPE == 'debug'
+        run: |
+          set -o pipefail
+          buildozer -v android debug 2>&1 | tee build.log
+
+      - name: Build APK (release)
+        if: env.BUILD_TYPE == 'release'
+        env:
+          P4A_RELEASE_KEYSTORE: ${{ secrets.P4A_RELEASE_KEYSTORE }}
+          P4A_RELEASE_KEYSTORE_PASSWD: ${{ secrets.P4A_RELEASE_KEYSTORE_PASSWD }}
+          P4A_RELEASE_KEYALIAS: ${{ secrets.P4A_RELEASE_KEYALIAS }}
+          P4A_RELEASE_KEYALIAS_PASSWD: ${{ secrets.P4A_RELEASE_KEYALIAS_PASSWD }}
+        run: |
+          set -o pipefail
+          buildozer -v android release 2>&1 | tee build.log
+
+      # ------------------------------------------------------------------
+      # Upload artifacts — always, even if build failed, so the log is
+      # downloadable for debugging.
+      # ------------------------------------------------------------------
+      - name: Upload APK
+        if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: bt-radar-vivo-y27-apk
-          path: bt_radar_vivo_y27/bin/*.apk
+          name: bt-radar-apk
+          path: |
+            bin/*.apk
+            bin/*.aab
+          if-no-files-found: warn
+          retention-days: 14
+
+      - name: Upload build log
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: build-log
+          path: build.log
+          if-no-files-found: ignore
+          retention-days: 14
+
+      # ------------------------------------------------------------------
+      # Quick verification — print APK metadata so the run summary
+      # shows target/min SDK and permissions without downloading.
+      # ------------------------------------------------------------------
+      - name: Inspect built APK
+        if: success()
+        run: |
+          APK=$(ls bin/*.apk 2>/dev/null | head -n1 || true)
+          if [ -n "$APK" ]; then
+            echo "Built: $APK ($(du -h "$APK" | cut -f1))"
+            AAPT=$(find "$ANDROID_HOME" ~/.buildozer -name 'aapt2' 2>/dev/null | head -n1 || true)
+            if [ -n "$AAPT" ]; then
+              "$AAPT" dump badging "$APK" 2>/dev/null | head -n 20 || true
+            fi
+          fi
+
+      # ------------------------------------------------------------------
+      # Attach the APK to the workflow run summary (no release needed).
+      # ------------------------------------------------------------------
+      - name: Write summary
+        if: success()
+        run: |
+          {
+            echo "### Build result"
+            echo ""
+            echo "- Type: \`${{ env.BUILD_TYPE }}\`"
+            echo "- Python: \`${{ env.PYTHON_VERSION }}\`"
+            echo "- Runner: \`${{ runner.os }}\`"
+            APK=$(ls bin/*.apk 2>/dev/null | head -n1 || true)
+            if [ -n "$APK" ]; then
+              echo "- APK: \`$APK\` ($(du -h "$APK" | cut -f1))"
+            fi
+          } >> "$GITHUB_STEP_SUMMARY"
