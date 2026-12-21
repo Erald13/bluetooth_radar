@@ -56,16 +56,14 @@ jobs:
           python -m pip install --upgrade pip setuptools wheel
           pip install --upgrade buildozer cython==0.29.36
 
-      # ------------------------------------------------------------------
-      # Cache keys bumped to v2 to drop the poisoned cache from earlier runs.
-      # ------------------------------------------------------------------
+      # Cache keys include the Java sources so a changed bridge rebuilds.
       - name: Cache Buildozer global dir
         uses: actions/cache@v4
         with:
           path: ~/.buildozer
-          key: buildozer-global-v2-${{ runner.os }}-${{ hashFiles('buildozer.spec') }}
+          key: buildozer-global-v3-${{ runner.os }}-${{ hashFiles('buildozer.spec') }}
           restore-keys: |
-            buildozer-global-v2-${{ runner.os }}-
+            buildozer-global-v3-${{ runner.os }}-
 
       - name: Cache Gradle
         uses: actions/cache@v4
@@ -73,17 +71,17 @@ jobs:
           path: |
             ~/.gradle/caches
             ~/.gradle/wrapper
-          key: gradle-v2-${{ runner.os }}-${{ hashFiles('buildozer.spec') }}
+          key: gradle-v3-${{ runner.os }}-${{ hashFiles('buildozer.spec') }}
           restore-keys: |
-            gradle-v2-${{ runner.os }}-
+            gradle-v3-${{ runner.os }}-
 
       - name: Cache p4a build directory
         uses: actions/cache@v4
         with:
           path: .buildozer
-          key: p4a-build-v2-${{ runner.os }}-${{ hashFiles('buildozer.spec') }}
+          key: p4a-build-v3-${{ runner.os }}-${{ hashFiles('buildozer.spec', 'java/**') }}
           restore-keys: |
-            p4a-build-v2-${{ runner.os }}-
+            p4a-build-v3-${{ runner.os }}-
 
       - name: Sync requirements.txt into buildozer.spec
         run: |
@@ -94,12 +92,8 @@ jobs:
             fi
           fi
 
-      # ------------------------------------------------------------------
-      # Remove an incomplete Android SDK from the cache before Buildozer
-      # runs. Buildozer only checks that the directory exists — a stub
-      # created by a previous step makes it skip the download and then
-      # fail on the missing sdkmanager binary.
-      # ------------------------------------------------------------------
+      # Buildozer only checks that the SDK directory exists; a stub makes
+      # it skip the download and then fail on the missing sdkmanager.
       - name: Clean incomplete Android SDK
         run: |
           SDK="$HOME/.buildozer/android/platform/android-sdk"
@@ -120,10 +114,13 @@ jobs:
         run: |
           set -e
           test -f buildozer.spec
+          test -f main.py
           test -f src/main.py
+          test -s src/ui/screens.py
           test -f src/ui/radar_theme.kv
-          test -f assets/icons/radar_icon.png
-          test -f hooks.py
+          test -s assets/icons/radar_icon.png
+          test -f java/org/btradar/BleScanCallback.java
+          test -f java/org/btradar/BleListener.java
           grep -q '^android.accept_sdk_license = True' buildozer.spec || {
             echo "ERROR: android.accept_sdk_license = True missing from buildozer.spec"
             exit 1

@@ -2,12 +2,17 @@
 
 Distance is an ESTIMATE based on the log-distance path loss model:
 
-    d(m) = 10 ^ ((tx_power − rssi) / (10 · n))
+    d(m) = 10 ^ ((ref_rssi − rssi) / (10 · n))
 
 where:
-    tx_power = RSSI measured at 1 m (typical BLE: −50 to −70 dBm)
+    ref_rssi = RSSI measured at 1 m (typical BLE: −50 to −70 dBm)
     rssi     = measured RSSI
     n        = path loss exponent (2.0 = free space, 2.7–3.5 = indoor)
+
+Note on the advertised "TX Power Level" field: it is the transmit power at
+the antenna (typically −20…+12 dBm), NOT the RSSI at 1 m. It is converted
+to a 1 m reference by subtracting the free-space loss at 1 m on 2.4 GHz
+(about 41 dB) — see `advertised_tx_to_reference`.
 
 BLE RSSI fluctuates ±10 dBm with body, orientation, obstacles and BLE
 channel hopping. Use the output for *coarse proximity buckets*
@@ -20,6 +25,16 @@ from dataclasses import dataclass
 from threading import Lock
 from typing import Optional
 
+# Free-space path loss at 1 m, 2.4 GHz.
+FSPL_1M_DB = 41.0
+REF_RSSI_MIN, REF_RSSI_MAX = -100, -30
+
+
+def advertised_tx_to_reference(tx_power_dbm: int) -> int:
+    """Convert an advertised TX power (dBm) to an expected RSSI at 1 m."""
+    ref = round(float(tx_power_dbm) - FSPL_1M_DB)
+    return int(max(REF_RSSI_MIN, min(REF_RSSI_MAX, ref)))
+
 
 @dataclass
 class DistanceEstimate:
@@ -30,7 +45,7 @@ class DistanceEstimate:
     distance_m: float              # ESTIMATE — see module docstring
     confidence: str                # 'low' | 'medium' | 'high'
     samples: int                   # samples the EMA has seen
-    tx_power_used: int             # dBm at 1 m used in the formula
+    tx_power_used: int             # expected RSSI (dBm) at 1 m used
     path_loss_exponent: float
     rejected: bool = False         # True if this sample was filtered
 
@@ -84,8 +99,7 @@ class RssiEstimator:
     address and guarded by a lock (safe to call from binder threads).
     """
 
-    # Typical BLE Tx power at 1 m. Override per-device if the advertisement
-    # carries a TX Power field (some devices advertise it; many don't).
+    # Typical RSSI at 1 m for BLE devices that do not advertise TX power.
     DEFAULT_TX_POWER = -59
     # Free-space path loss exponent. Indoor: 2.7–3.5.
     DEFAULT_PATH_LOSS_EXPONENT = 2.0
@@ -94,6 +108,9 @@ class RssiEstimator:
     # dBm away from the current smoothed value (after warm-up).
     MAX_JUMP_DBM = 15.0
     WARMUP_SAMPLES = 3
+    # If this many samples in a row are "outliers", the device really moved:
+    # restart the filter from the new level instead of rejecting forever.
+    MAX_REJECT_STREAK = 4
 
     def __init__(self,
                  alpha: float = 0.3,
@@ -103,22 +120,28 @@ class RssiEstimator:
         if path_loss_exponent <= 0:
             raise ValueError("path_loss_exponent must be > 0")
         self.alpha = alpha
-        self.default_tx_power = int(tx_power)
+        self.default_tx_power = int(tx_power)   # RSSI at 1 m (dBm)
         self.path_loss_exponent = float(path_loss_exponent)
         self.outlier_rejection = outlier_rejection
 
-        self._filters: dict[str, EmaFilter] = {}
-        self._tx_power_cache: dict[str, int] = {}
+        self._filters: dict = {}
+        self._ref_cache: dict = {}       # address -> expected RSSI at 1 m
+        self._reject_streak: dict = {}
         self._lock = Lock()
 
     # ---- public API ----
     def update(self, address: str, raw_rssi: int,
                tx_power: Optional[int] = None) -> DistanceEstimate:
-        """Feed one RSSI sample; return a smoothed distance estimate."""
+        """Feed one RSSI sample; return a smoothed distance estimate.
+
+        `tx_power` is the *advertised* TX power in dBm (if the device sent
+        one); it is converted to a 1 m reference internally.
+        """
         raw_rssi = int(raw_rssi)
         with self._lock:
             if tx_power is not None:
-                self._tx_power_cache[address] = int(tx_power)
+                self._ref_cache[address] = advertised_tx_to_reference(
+                    tx_power)
 
             filt = self._filters.get(address)
             if filt is None:
@@ -130,16 +153,25 @@ class RssiEstimator:
                     and filt.count >= self.WARMUP_SAMPLES
                     and filt.value is not None
                     and abs(raw_rssi - filt.value) > self.MAX_JUMP_DBM):
-                rejected = True
-                smoothed = filt.value
+                streak = self._reject_streak.get(address, 0) + 1
+                if streak >= self.MAX_REJECT_STREAK:
+                    # Sustained change → trust it and start over.
+                    filt.reset()
+                    smoothed = filt.update(raw_rssi)
+                    streak = 0
+                else:
+                    rejected = True
+                    smoothed = filt.value
+                self._reject_streak[address] = streak
             else:
+                self._reject_streak[address] = 0
                 smoothed = filt.update(raw_rssi)
 
             samples = filt.count
-            tp = self._tx_power_cache.get(address, self.default_tx_power)
+            ref = self._ref_cache.get(address, self.default_tx_power)
 
         distance = self.rssi_to_distance(
-            smoothed, tp, self.path_loss_exponent)
+            smoothed, ref, self.path_loss_exponent)
         return DistanceEstimate(
             address=address,
             raw_rssi=raw_rssi,
@@ -147,7 +179,7 @@ class RssiEstimator:
             distance_m=round(distance, 2),
             confidence=self._confidence(samples, rejected),
             samples=samples,
-            tx_power_used=tp,
+            tx_power_used=ref,
             path_loss_exponent=self.path_loss_exponent,
             rejected=rejected,
         )
@@ -156,10 +188,12 @@ class RssiEstimator:
         with self._lock:
             if address is None:
                 self._filters.clear()
-                self._tx_power_cache.clear()
+                self._ref_cache.clear()
+                self._reject_streak.clear()
             else:
                 self._filters.pop(address, None)
-                self._tx_power_cache.pop(address, None)
+                self._ref_cache.pop(address, None)
+                self._reject_streak.pop(address, None)
 
     def current_smoothed(self, address: str) -> Optional[float]:
         with self._lock:
@@ -175,7 +209,7 @@ class RssiEstimator:
     ) -> float:
         """Log-distance path loss → meters. ESTIMATE only.
 
-        See module docstring for caveats.
+        `tx_power` here is the expected RSSI at 1 m.
         """
         if path_loss_exponent <= 0:
             raise ValueError("path_loss_exponent must be > 0")

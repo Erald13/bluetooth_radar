@@ -1,23 +1,28 @@
 """Device list rows + scrollable container.
 
-Each row is a two-line card showing the full MAC address, RSSI (dBm),
-estimated distance and a signal-trend arrow. Tapping the star toggles
-favourite; tapping anywhere else selects the device (which drives the
-callout pill on the radar card).
+Each row is a two-line card showing name, full MAC address, RSSI (dBm),
+estimated distance, a signal-trend arrow and a favourite toggle. Tapping
+the favourite label toggles it; tapping anywhere else selects the device
+(which drives the callout pill on the radar card).
 
 `DeviceListWidget` owns a keyed map `address -> DeviceRow`, so updates
 are O(1) and rows never flicker or reorder. New devices append at the
 bottom; existing rows are updated in place.
+
+The layout of both classes lives in radar_theme.kv (<DeviceRow> and
+<DeviceListWidget>); the ids used here (`star`, `device_list_box`,
+`empty_label`) must stay in sync with that file.
 """
 from __future__ import annotations
 
-from typing import Callable, Optional
+from typing import Optional
 
 from kivy.logger import Logger
 from kivy.properties import (
     BooleanProperty, NumericProperty, ObjectProperty, StringProperty,
 )
 from kivy.uix.boxlayout import BoxLayout
+from kivy.uix.floatlayout import FloatLayout
 
 log = Logger.getChild(__name__)
 
@@ -53,15 +58,16 @@ class DeviceRow(BoxLayout):
     selected = BooleanProperty(False)
 
     # Callbacks set by DeviceListWidget
-    on_select = ObjectProperty(None, allownone=True)          # fn(address)
-    on_favorite_toggle = ObjectProperty(None, allownone=True)  # fn(address, bool)
+    select_cb = ObjectProperty(None, allownone=True)    # fn(address)
+    favorite_cb = ObjectProperty(None, allownone=True)  # fn(address, bool)
 
     # Derived, KV-bindable strings/colours
     rssi_text = StringProperty("-100 dBm")
     rssi_color = ObjectProperty((0.95, 0.97, 1.0, 1.0))
     trend_color = ObjectProperty((0.65, 0.70, 0.78, 1.0))
     distance_text = StringProperty("—")
-    star_text = StringProperty("☆")
+    # Plain ASCII on purpose: the default Kivy font has no star glyphs.
+    star_text = StringProperty("fav")
     star_color = ObjectProperty((0.55, 0.60, 0.70, 1.0))
 
     def __init__(self, **kwargs):
@@ -71,6 +77,7 @@ class DeviceRow(BoxLayout):
             rssi=self._recompute,
             trend=self._recompute,
             distance_m=self._recompute,
+            confidence=self._recompute,
             favorite=self._recompute,
         )
 
@@ -79,9 +86,10 @@ class DeviceRow(BoxLayout):
         self.rssi_color = _rssi_color(self.rssi)
         self.trend_color = _trend_color(self.trend)
         self.distance_text = (
-            "—" if self.distance_m <= 0 else f"~{self.distance_m:.1f} m"
+            "—" if self.distance_m <= 0
+            else f"~{self.distance_m:.1f} m · {self.confidence}"
         )
-        self.star_text = "★" if self.favorite else "☆"
+        self.star_text = "FAV" if self.favorite else "fav"
         self.star_color = (
             (1.0, 0.85, 0.30, 1.0) if self.favorite
             else (0.55, 0.60, 0.70, 1.0)
@@ -94,32 +102,35 @@ class DeviceRow(BoxLayout):
         star = self.ids.get("star")
         if star is not None and star.collide_point(*touch.pos):
             self.favorite = not self.favorite
-            if self.on_favorite_toggle:
-                self.on_favorite_toggle(self.address, self.favorite)
+            if self.favorite_cb:
+                self.favorite_cb(self.address, self.favorite)
             return True
 
-        if self.on_select:
-            self.on_select(self.address)
+        if self.select_cb:
+            self.select_cb(self.address)
         return True
 
 
-class DeviceListWidget(BoxLayout):
-    """Scrollable, always-bounded list of DeviceRow instances.
+class DeviceListWidget(FloatLayout):
+    """Scrollable list of DeviceRow instances.
 
-    KV is responsible for the surrounding BoxLayout + ScrollView + empty
-    placeholder. This class only owns the row map and the data API.
+    KV provides a ScrollView (with the `device_list_box` BoxLayout inside)
+    and an `empty_label` stacked on top. This class owns the row map and
+    the data API.
     """
 
-    on_device_selected = ObjectProperty(None, allownone=True)   # fn(address)
-    on_favorite_toggled = ObjectProperty(None, allownone=True)  # fn(address, bool)
+    select_cb = ObjectProperty(None, allownone=True)    # fn(address)
+    favorite_cb = ObjectProperty(None, allownone=True)  # fn(address, bool)
 
     selected_address = StringProperty("")
 
     def __init__(self, **kwargs):
-        super().__init__(**kwargs)
-        self._rows: dict[str, DeviceRow] = {}
+        # Plain attributes are created BEFORE super().__init__ because
+        # on_kv_post (which uses them) fires from inside it.
+        self._rows: dict = {}
         self._list_box = None
         self._empty_label = None
+        super().__init__(**kwargs)
 
     def on_kv_post(self, *_):
         self._list_box = self.ids.get("device_list_box")
@@ -134,8 +145,9 @@ class DeviceListWidget(BoxLayout):
         row = self._rows.get(address)
         if row is None:
             row = DeviceRow(address=address)
-            row.on_select = self._handle_select
-            row.on_favorite_toggle = self._handle_fav
+            row.select_cb = self._handle_select
+            row.favorite_cb = self._handle_fav
+            row.selected = (address == self.selected_address)
             self._rows[address] = row
             if self._list_box is not None:
                 self._list_box.add_widget(row)
@@ -172,15 +184,19 @@ class DeviceListWidget(BoxLayout):
     def get_row(self, address: str) -> Optional[DeviceRow]:
         return self._rows.get(address)
 
+    def has(self, address: str) -> bool:
+        return address in self._rows
+
     # ---- internals ----
     def _handle_select(self, address: str):
-        self.set_selected(address)
-        if self.on_device_selected:
-            self.on_device_selected(address)
+        if self.select_cb:
+            self.select_cb(address)
+        else:
+            self.set_selected(address)
 
     def _handle_fav(self, address: str, new_value: bool):
-        if self.on_favorite_toggled:
-            self.on_favorite_toggled(address, new_value)
+        if self.favorite_cb:
+            self.favorite_cb(address, new_value)
 
     def _refresh_empty_state(self):
         if self._empty_label is not None:

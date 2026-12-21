@@ -3,27 +3,28 @@ from __future__ import annotations
 
 import os
 
-from kivy.app import App
-from kivy.clock import Clock
+# Configure the window BEFORE anything imports kivy.core.window: importing
+# it creates the window, after which these settings have no effect.
 from kivy.config import Config
-from kivy.core.window import Window
-from kivy.lang import Builder
-from kivy.logger import Logger
-from kivy.uix.screenmanager import ScreenManager
 
-from src import app_config
-from src.ble import permissions
-from src.utils.storage import get_default_store
-
-log = Logger.getChild(__name__)
-
-# Configure the window BEFORE Kivy creates it. On Android the OS ignores
-# width/height and uses the manifest's orientation, but desktop previews
-# benefit from a portrait-shaped window.
 Config.set("graphics", "width", "400")
 Config.set("graphics", "height", "800")
 Config.set("graphics", "resizable", 0)
 Config.set("kivy", "exit_on_escape", 0)   # back button handled by us
+
+from kivy.app import App                                  # noqa: E402
+from kivy.clock import Clock                              # noqa: E402
+from kivy.core.window import Window                       # noqa: E402
+from kivy.lang import Builder                             # noqa: E402
+from kivy.logger import Logger                            # noqa: E402
+from kivy.uix.screenmanager import ScreenManager          # noqa: E402
+from kivy.utils import platform                           # noqa: E402
+
+from src import app_config                                # noqa: E402
+from src.ble import permissions                           # noqa: E402
+from src.utils.storage import get_default_store           # noqa: E402
+
+log = Logger.getChild(__name__)
 
 
 def _load_kv() -> None:
@@ -46,7 +47,7 @@ class BTRadarApp(App):
 
     def __init__(self, **kw):
         super().__init__(**kw)
-        self.screen_manager: ScreenManager | None = None
+        self.screen_manager = None
         self.radar_screen = None
         self._was_scanning_before_pause = False
         self._keyboard_bound = False
@@ -69,9 +70,8 @@ class BTRadarApp(App):
         self._keyboard_bound = True
 
         # Defer the permission prompt past the first frame. Showing a
-        # dialog during initial layout can cause a visible jank and (on
-        # some OEM ROMs) an ANR warning. 150 ms is enough for the window
-        # to become interactive.
+        # dialog during initial layout can cause visible jank and (on
+        # some OEM ROMs) an ANR warning.
         self._perm_request_scheduled = Clock.schedule_once(
             self._request_startup_permissions, 0.15)
 
@@ -81,7 +81,7 @@ class BTRadarApp(App):
 
     def _on_perm_result(self, state):
         log.info(f"Startup BLE permission state: {state}")
-        # Do not auto-start scanning — the user taps the scan button.
+        # Do not auto-start scanning — the user taps the Scan button.
         # The scanner re-checks permissions on every start(), so a denial
         # here simply means the user gets re-prompted on scan.
 
@@ -180,12 +180,10 @@ class BTRadarApp(App):
         if rs is None:
             return
 
-        scanner = getattr(rs, "scanner", None)
-        if scanner is not None:
-            try:
-                scanner.shutdown()
-            except Exception:
-                log.exception("scanner.shutdown failed")
+        try:
+            rs.shutdown()          # stops UI timer + scanner
+        except Exception:
+            log.exception("radar screen shutdown failed")
 
         radar = self._get_radar()
         if radar is not None:
@@ -202,17 +200,38 @@ class BTRadarApp(App):
             return None
 
     # ------------------------------------------------------------------
-    # Android hardware back button
+    # Hardware back button / Escape
     # ------------------------------------------------------------------
     def _on_keyboard(self, _window, key, *_args):
         # key 27 == ESC on desktop; back button on Android.
-        # Delegate to screen manager: pop if we have history, else let
-        # the OS handle it (minimise / exit).
-        if key == 27 and self.screen_manager is not None:
-            if self.screen_manager.current != "radar":
-                self.screen_manager.current = "radar"
+        if key != 27:
+            return False
+
+        sm = self.screen_manager
+        if sm is not None and sm.current != "radar":
+            sm.current = "radar"
+            return True
+
+        rs = self.radar_screen
+        if rs is not None and rs.list_expanded:
+            rs.list_expanded = False
+            return True
+
+        if platform == "android":
+            # exit_on_escape is off, so send the app to the background
+            # (the standard Android "back at root" behaviour).
+            try:
+                from jnius import autoclass
+                activity = autoclass(
+                    "org.kivy.android.PythonActivity").mActivity
+                activity.moveTaskToBack(True)
                 return True
-        return False
+            except Exception:
+                log.exception("moveTaskToBack failed")
+                return False
+
+        self.stop()
+        return True
 
 
 def main():

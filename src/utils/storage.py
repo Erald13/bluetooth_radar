@@ -59,6 +59,14 @@ def default_storage_path() -> str:
     return os.path.join(default_storage_dir(), FILENAME)
 
 
+def _to_float(value, default: float = 0.0) -> float:
+    """float() that tolerates None / junk from a hand-edited file."""
+    try:
+        return float(value)
+    except (TypeError, ValueError):
+        return default
+
+
 # ---------------------------------------------------------------------------
 # Dataclass
 # ---------------------------------------------------------------------------
@@ -78,11 +86,11 @@ class DeviceLabel:
     def from_dict(cls, d: dict) -> "DeviceLabel":
         return cls(
             address=str(d.get("address", "")),
-            label=str(d.get("label", "")),
+            label=str(d.get("label", "") or ""),
             favorite=bool(d.get("favorite", False)),
-            notes=str(d.get("notes", "")),
-            first_seen=float(d.get("first_seen", 0.0)),
-            last_seen=float(d.get("last_seen", 0.0)),
+            notes=str(d.get("notes", "") or ""),
+            first_seen=_to_float(d.get("first_seen")),
+            last_seen=_to_float(d.get("last_seen")),
         )
 
 
@@ -105,7 +113,7 @@ class DeviceStore:
     def __init__(self, path: Optional[str] = None):
         self._path = path or default_storage_path()
         self._lock = RLock()
-        self._labels: dict[str, DeviceLabel] = {}
+        self._labels: dict = {}
         self._load()
 
     # ---- properties ----
@@ -181,15 +189,15 @@ class DeviceStore:
             self._labels.clear()
             self.save()
 
-    def all_labels(self) -> list[DeviceLabel]:
+    def all_labels(self) -> list:
         with self._lock:
             return list(self._labels.values())
 
-    def favorites(self) -> list[DeviceLabel]:
+    def favorites(self) -> list:
         with self._lock:
             return [d for d in self._labels.values() if d.favorite]
 
-    def find_by_text(self, text: str) -> list[DeviceLabel]:
+    def find_by_text(self, text: str) -> list:
         needle = (text or "").strip().lower()
         if not needle:
             return []
@@ -229,7 +237,7 @@ class DeviceStore:
             self._backup_corrupt()
             return
 
-        version = int(data.get("version", 1))
+        version = _to_float(data.get("version"), 1)
         if version > SCHEMA_VERSION:
             log.warning(
                 f"Store version {version} > supported {SCHEMA_VERSION}; "

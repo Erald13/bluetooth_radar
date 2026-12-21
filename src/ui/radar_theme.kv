@@ -2,61 +2,138 @@
 #:import sp kivy.metrics.sp
 #:import app_config src.app_config
 #:import DeviceRow src.ui.screens.DeviceRow
+#:import DeviceListWidget src.ui.screens.DeviceListWidget
 #:import SquareAnchor src.ui.screens.SquareAnchor
 #:import RadarWidget src.ui.screens.RadarWidget
 
 
 # --------------------------- filter chip ---------------------------
+# Chips share a group so exactly one is active at a time.
 <FilterChip@ToggleButton>:
-    size_hint: (None, 1)
-    width: dp(84)
+    size_hint: (1, 1)
+    group: 'dist_filter'
+    allow_no_selection: False
     background_normal: ''
     background_down: ''
     background_color: (0, 0, 0, 0)
-    color: app_config.COLOR_TEXT_DIM
+    color: app_config.COLOR_BG if self.state == 'down' else app_config.COLOR_TEXT_DIM
+    bold: self.state == 'down'
     font_size: sp(13)
+    canvas.before:
+        Color:
+            rgba: app_config.COLOR_PRIMARY if self.state == 'down' else app_config.COLOR_SURFACE_ALT
+        RoundedRectangle:
+            pos: self.x + dp(2), self.y + dp(2)
+            size: self.width - dp(4), self.height - dp(4)
+            radius: [dp(14)]
 
 
 # --------------------------- device row ---------------------------
+# Ids/properties used here are defined in src/ui/device_list.py.
 <DeviceRow>:
     size_hint_y: None
-    height: dp(58)
+    height: dp(64)
     orientation: 'horizontal'
     padding: dp(12), dp(6)
-    spacing: dp(10)
+    spacing: dp(8)
     canvas.before:
         Color:
-            rgba: app_config.COLOR_SURFACE_ALT
-        Rectangle:
+            rgba: (0.20, 0.85, 0.60, 0.22) if root.selected else app_config.COLOR_SURFACE_ALT
+        RoundedRectangle:
             pos: self.pos
             size: self.size
+            radius: [dp(8)]
+
+    # name + full MAC address
+    BoxLayout:
+        orientation: 'vertical'
+        size_hint_x: 1
+        Label:
+            text: root.name
+            color: app_config.COLOR_TEXT
+            font_size: sp(14)
+            bold: True
+            halign: 'left'
+            valign: 'middle'
+            text_size: self.size
+            shorten: True
+            shorten_from: 'right'
+        Label:
+            text: root.address
+            color: app_config.COLOR_TEXT_DIM
+            font_size: sp(11)
+            halign: 'left'
+            valign: 'middle'
+            text_size: self.size
+            shorten: True
+            shorten_from: 'right'
+
+    # rssi + distance
+    BoxLayout:
+        orientation: 'vertical'
+        size_hint_x: None
+        width: dp(104)
+        Label:
+            text: root.rssi_text
+            color: root.rssi_color
+            font_size: sp(14)
+            bold: True
+            halign: 'right'
+            valign: 'middle'
+            text_size: self.size
+        Label:
+            text: root.distance_text
+            color: app_config.COLOR_TEXT_DIM
+            font_size: sp(11)
+            halign: 'right'
+            valign: 'middle'
+            text_size: self.size
+            shorten: True
+
     Label:
-        text: root.name
-        color: app_config.COLOR_TEXT
-        font_size: sp(14)
-        bold: True
-        size_hint_x: 0.55
-        halign: 'left'
-        valign: 'middle'
-        text_size: self.size
-        shorten: True
-        shorten_from: 'right'
+        text: root.trend
+        color: root.trend_color
+        font_size: sp(18)
+        size_hint_x: None
+        width: dp(20)
+
     Label:
-        text: root.address
+        id: star
+        text: root.star_text
+        color: root.star_color
+        font_size: sp(12)
+        bold: root.favorite
+        size_hint_x: None
+        width: dp(32)
+
+
+# --------------------------- device list ---------------------------
+# Ids used by DeviceListWidget: device_list_box, empty_label.
+<DeviceListWidget>:
+    ScrollView:
+        id: list_scroll
+        size_hint: (1, 1)
+        do_scroll_x: False
+        do_scroll_y: True
+        bar_width: dp(4)
+        bar_color: app_config.COLOR_PRIMARY
+        bar_inactive_color: (0.3, 0.3, 0.3, 0.5)
+        scroll_type: ['bars', 'content']
+
+        BoxLayout:
+            id: device_list_box
+            orientation: 'vertical'
+            size_hint: (1, None)
+            height: self.minimum_height
+            spacing: dp(6)
+            padding: dp(10), dp(6)
+
+    Label:
+        id: empty_label
+        text: 'No devices yet. Tap Scan to start.'
         color: app_config.COLOR_TEXT_DIM
-        font_size: sp(11)
-        size_hint_x: 0.30
-        halign: 'left'
-        valign: 'middle'
-        text_size: self.size
-    Label:
-        text: '%s\n%d dBm' % (root.strength_label, root.rssi)
-        color: app_config.COLOR_PRIMARY
-        font_size: sp(11)
-        halign: 'right'
-        valign: 'middle'
-        text_size: self.size
-        size_hint_x: 0.15
+        font_size: sp(13)
+        size_hint: (1, 1)
 
 
 # --------------------------- main screen ---------------------------
@@ -72,8 +149,8 @@
                 size: self.size
 
         # ================= HEADER =================
-        # Height includes root.safe_top; padding pushes content
-        # below the status bar.
+        # root.header_height = content height + safe_top; the top padding
+        # pushes the content below the status bar.
         BoxLayout:
             id: header
             orientation: 'horizontal'
@@ -98,19 +175,55 @@
                 valign: 'middle'
                 text_size: self.size
 
+            Button:
+                id: scan_button
+                text: root.action_text
+                size_hint: (None, 1)
+                width: dp(104)
+                on_release: root.toggle_scan()
+                background_normal: ''
+                background_down: ''
+                background_color: app_config.COLOR_DANGER if root.scanning else app_config.COLOR_PRIMARY
+                color: app_config.COLOR_BG
+                bold: True
+                font_size: sp(14)
+
+        # ================= STATUS ROW =================
+        BoxLayout:
+            id: status_row
+            orientation: 'horizontal'
+            size_hint: (1, None)
+            height: app_config.STATUS_ROW_HEIGHT
+            padding: dp(16), 0
+            canvas.before:
+                Color:
+                    rgba: app_config.COLOR_SURFACE
+                Rectangle:
+                    pos: self.pos
+                    size: self.size
+
             Label:
-                text: 'Vivo Y27'
+                text: root.status_text
+                color: app_config.COLOR_TEXT_DIM
+                font_size: sp(12)
+                halign: 'left'
+                valign: 'middle'
+                text_size: self.size
+                shorten: True
+                shorten_from: 'right'
+            Label:
+                text: root.device_count_text
                 color: app_config.COLOR_TEXT_DIM
                 font_size: sp(12)
                 size_hint_x: None
-                width: dp(70)
+                width: dp(90)
                 halign: 'right'
                 valign: 'middle'
                 text_size: self.size
 
         # ================= RADAR =================
-        # Takes remaining vertical space; SquareAnchor forces its child
-        # square (side = min(avail_w, avail_h) after padding).
+        # Takes the remaining vertical space; SquareAnchor forces its
+        # child square (side = min(avail_w, avail_h) after padding).
         SquareAnchor:
             id: radar_zone
             anchor_x: 'center'
@@ -141,16 +254,20 @@
             FilterChip:
                 text: 'ALL'
                 state: 'down'
+                on_release: root.set_filter('all')
             FilterChip:
                 text: 'NEAR'
+                on_release: root.set_filter('near')
             FilterChip:
                 text: 'MID'
+                on_release: root.set_filter('mid')
             FilterChip:
                 text: 'FAR'
+                on_release: root.set_filter('far')
 
         # ================= DEVICE LIST (collapsible) =================
         # Bottom padding = root.safe_bottom keeps the handle and rows
-        # clear of the gesture bar when expanded.
+        # clear of the gesture bar.
         BoxLayout:
             id: list_panel
             orientation: 'vertical'
@@ -164,47 +281,18 @@
                     pos: self.pos
                     size: self.size
 
-            # ---- collapse / expand handle ----
             Button:
                 size_hint: (1, None)
                 height: app_config.LIST_COLLAPSED_HEIGHT
-                text: ('Devices  ▼' if root.list_expanded else 'Devices  ▲')
+                text: ('Devices  (tap to collapse)' if root.list_expanded else 'Devices  (tap to expand)')
                 on_release: root.toggle_list()
                 background_normal: ''
+                background_down: ''
                 background_color: app_config.COLOR_SURFACE_ALT
                 color: app_config.COLOR_TEXT
                 font_size: sp(13)
                 bold: True
 
-            # ---- bounded scrollable list ----
-            ScrollView:
-                id: list_scroll
+            DeviceListWidget:
+                id: device_list
                 size_hint: (1, 1)
-                do_scroll_x: False
-                do_scroll_y: True
-                bar_width: dp(4)
-                bar_color: app_config.COLOR_PRIMARY
-                bar_inactive_color: (0.3, 0.3, 0.3, 0.5)
-                scroll_type: ['bars', 'content']
-
-                BoxLayout:
-                    id: device_list
-                    orientation: 'vertical'
-                    size_hint: (1, None)
-                    height: self.minimum_height
-                    spacing: dp(6)
-                    padding: dp(10), dp(6)
-
-                    # Demo rows — real rows are pushed in by device_list.py
-                    DeviceRow:
-                        name: 'Demo Band'
-                        address: 'AA:BB:CC:11:22:33'
-                        rssi: -58
-                    DeviceRow:
-                        name: 'BT Speaker'
-                        address: 'AA:BB:CC:44:55:66'
-                        rssi: -73
-                    DeviceRow:
-                        name: 'Fitness Watch'
-                        address: 'AA:BB:CC:77:88:99'
-                        rssi: -88

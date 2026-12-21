@@ -1,11 +1,19 @@
 """Runtime BLE permission handling for Android, with desktop fallback.
 
 Permissions by SDK level:
-  * API >= 31 (Android 12+): BLUETOOTH_SCAN, BLUETOOTH_CONNECT (runtime).
-    `neverForLocation` is declared in the *manifest*, not at runtime — so it
-    must be added in buildozer.spec (see notes at bottom of file).
-  * API 23..30 (Android 6–11): ACCESS_FINE_LOCATION (runtime).
+  * API >= 31 (Android 12+): BLUETOOTH_SCAN, BLUETOOTH_CONNECT are required.
+    ACCESS_FINE_LOCATION is requested too but treated as OPTIONAL: without
+    the manifest flag `neverForLocation` Android may filter scan results
+    unless location is granted, so asking for it is the safe default.
+  * API 23..30 (Android 6–11): ACCESS_FINE_LOCATION (runtime, required) and
+    the location *service* must be switched on.
   * API <  23 (Android < 6): install-time only, nothing to request.
+
+BLUETOOTH / BLUETOOTH_ADMIN (API <= 30) are install-time permissions
+declared in buildozer.spec.
+
+Everything uses plain framework calls (Activity.checkSelfPermission etc.),
+so no androidx dependency is needed.
 
 On desktop (`platform != "android"`) every check returns True so the rest
 of the app can be developed without a device.
@@ -18,6 +26,10 @@ from kivy.utils import platform
 
 log = Logger.getChild(__name__)
 
+PERM_SCAN = "android.permission.BLUETOOTH_SCAN"
+PERM_CONNECT = "android.permission.BLUETOOTH_CONNECT"
+PERM_LOCATION = "android.permission.ACCESS_FINE_LOCATION"
+
 
 class PermissionState(Enum):
     GRANTED = "granted"
@@ -29,28 +41,44 @@ class PermissionState(Enum):
 # ---------------------------------------------------------------------------
 # SDK probing
 # ---------------------------------------------------------------------------
+_sdk_cache = None
+
+
 def _sdk_int() -> int:
+    """Android SDK_INT, or 0 on desktop."""
+    global _sdk_cache
     if platform != "android":
         return 0
+    if _sdk_cache is not None:
+        return _sdk_cache
     try:
         from jnius import autoclass
-        return int(autoclass("android.os.Build$VERSION").SDK_INT)
+        _sdk_cache = int(autoclass("android.os.Build$VERSION").SDK_INT)
     except Exception as e:
-        log.warning(f"SDK_INT query failed: {e}")
-        return 0
+        log.warning(f"SDK_INT query failed, assuming API 31: {e}")
+        _sdk_cache = 31
+    return _sdk_cache
 
 
-def required_permissions() -> list[str]:
-    """Android permissions this app needs for a BLE scan at this SDK level."""
+def _activity():
+    from jnius import autoclass
+    return autoclass("org.kivy.android.PythonActivity").mActivity
+
+
+def required_permissions() -> list:
+    """Permissions without which scanning cannot work at this SDK level."""
     sdk = _sdk_int()
     if sdk >= 31:
-        # neverForLocation is a manifest attribute, not a runtime perm.
-        return [
-            "android.permission.BLUETOOTH_SCAN",
-            "android.permission.BLUETOOTH_CONNECT",
-        ]
+        return [PERM_SCAN, PERM_CONNECT]
     if sdk >= 23:
-        return ["android.permission.ACCESS_FINE_LOCATION"]
+        return [PERM_LOCATION]
+    return []
+
+
+def optional_permissions() -> list:
+    """Requested together with the required ones, but not mandatory."""
+    if _sdk_int() >= 31:
+        return [PERM_LOCATION]
     return []
 
 
@@ -60,12 +88,12 @@ def required_permissions() -> list[str]:
 def is_granted(permission: str) -> bool:
     if platform != "android":
         return True
+    if _sdk_int() < 23:
+        return True            # install-time permissions
     try:
         from jnius import autoclass
-        activity = autoclass("org.kivy.android.PythonActivity").mActivity
-        ContextCompat = autoclass("androidx.core.content.ContextCompat")
         PackageManager = autoclass("android.content.pm.PackageManager")
-        return (ContextCompat.checkSelfPermission(activity, permission)
+        return (_activity().checkSelfPermission(permission)
                 == PackageManager.PERMISSION_GRANTED)
     except Exception as e:
         log.warning(f"is_granted({permission}) failed: {e}")
@@ -76,9 +104,10 @@ def all_granted() -> bool:
     return all(is_granted(p) for p in required_permissions())
 
 
-def permission_status() -> dict[str, bool]:
-    """Snapshot of every required permission → granted bool. UI-friendly."""
-    return {p: is_granted(p) for p in required_permissions()}
+def permission_status() -> dict:
+    """Snapshot of every relevant permission → granted bool. UI-friendly."""
+    return {p: is_granted(p)
+            for p in required_permissions() + optional_permissions()}
 
 
 def should_show_rationale(permission: str) -> bool:
@@ -86,11 +115,8 @@ def should_show_rationale(permission: str) -> bool:
     if platform != "android":
         return False
     try:
-        from jnius import autoclass
-        activity = autoclass("org.kivy.android.PythonActivity").mActivity
-        ActivityCompat = autoclass("androidx.core.app.ActivityCompat")
-        return bool(ActivityCompat.shouldShowRequestPermissionRationale(
-            activity, permission))
+        return bool(_activity().shouldShowRequestPermissionRationale(
+            permission))
     except Exception:
         return False
 
@@ -106,33 +132,27 @@ def request_ble_permissions(on_result=None):
         _dispatch(on_result, PermissionState.GRANTED)
         return
 
-    perms = required_permissions()
-    if not perms or all_granted():
+    required = required_permissions()
+    if not required or all_granted():
         _dispatch(on_result, PermissionState.GRANTED)
         return
 
     try:
-        from android.permissions import request_permissions, Permission
+        from android.permissions import request_permissions
     except Exception as e:
         log.exception(f"kivy android.permissions unavailable: {e}")
         _dispatch(on_result, PermissionState.DENIED)
         return
 
-    # Map string names to kivy's Permission enum where possible; fall back
-    # to raw strings for perms kivy doesn't know about yet.
-    perm_args = []
-    for p in perms:
-        short = p.rsplit(".", 1)[-1]
-        perm_args.append(getattr(Permission, short, p))
+    to_request = required + [p for p in optional_permissions()
+                             if p not in required]
 
-    def _cb(_requested, results):
-        if results and all(results):
+    def _cb(_requested, _results):
+        # Re-check the real state instead of trusting result ordering.
+        if all_granted():
             _dispatch(on_result, PermissionState.GRANTED)
             return
-        # Denied. Distinguish "soft deny" from "permanently denied":
-        # if the user just denied, shouldShowRationale is True and we can
-        # retry. If it is False for *any* denied perm, treat as permanent.
-        denied = [p for p, r in zip(perms, results) if not r]
+        denied = [p for p in required if not is_granted(p)]
         permanent = any(not should_show_rationale(p) for p in denied)
         state = (PermissionState.DENIED_PERMANENTLY
                  if permanent else PermissionState.DENIED)
@@ -140,7 +160,7 @@ def request_ble_permissions(on_result=None):
         _dispatch(on_result, state)
 
     try:
-        request_permissions(perm_args, _cb)
+        request_permissions(to_request, _cb)
     except Exception as e:
         log.exception(f"request_permissions failed: {e}")
         _dispatch(on_result, PermissionState.DENIED)
@@ -153,18 +173,22 @@ def _dispatch(callback, state: PermissionState):
 
 
 # ---------------------------------------------------------------------------
-# Location service (Android 10+ requires it ON unless neverForLocation holds)
+# Location service
 # ---------------------------------------------------------------------------
+def needs_location_service() -> bool:
+    """Scanning only needs the location *service* on API 23..30."""
+    return 23 <= _sdk_int() < 31
+
+
 def is_location_service_enabled() -> bool:
     if platform != "android":
         return True
     try:
         from jnius import autoclass
-        activity = autoclass("org.kivy.android.PythonActivity").mActivity
         Context = autoclass("android.content.Context")
         LocationManager = autoclass("android.location.LocationManager")
-        lm = activity.getSystemService(Context.LOCATION_SERVICE)
-        if hasattr(lm, "isLocationEnabled"):          # API 28+
+        lm = _activity().getSystemService(Context.LOCATION_SERVICE)
+        if _sdk_int() >= 28:
             return bool(lm.isLocationEnabled())
         return (lm.isProviderEnabled(LocationManager.GPS_PROVIDER)
                 or lm.isProviderEnabled(LocationManager.NETWORK_PROVIDER))
@@ -173,66 +197,54 @@ def is_location_service_enabled() -> bool:
         return True
 
 
+def location_service_ok() -> bool:
+    """True if scanning is not blocked by the location service switch."""
+    return (not needs_location_service()) or is_location_service_enabled()
+
+
 # ---------------------------------------------------------------------------
 # Escape hatches for the UI
 # ---------------------------------------------------------------------------
-def open_app_settings():
-    """Open this app's Android settings page (for manual perm grant)."""
+def _start_settings_intent(action: str, with_package: bool = False):
     if platform != "android":
         return
     try:
         from jnius import autoclass
-        activity = autoclass("org.kivy.android.PythonActivity").mActivity
+        activity = _activity()
         Intent = autoclass("android.content.Intent")
-        Settings = autoclass("android.provider.Settings")
-        Uri = autoclass("android.net.Uri")
-        intent = Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS)
-        intent.setData(Uri.parse("package:" + activity.getPackageName()))
+        intent = Intent(action)
+        if with_package:
+            Uri = autoclass("android.net.Uri")
+            intent.setData(Uri.parse("package:" + activity.getPackageName()))
         intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
         activity.startActivity(intent)
     except Exception as e:
-        log.exception(f"open_app_settings failed: {e}")
+        log.exception(f"opening settings ({action}) failed: {e}")
+
+
+def open_app_settings():
+    """Open this app's Android settings page (for manual perm grant)."""
+    if platform != "android":
+        return
+    from jnius import autoclass
+    Settings = autoclass("android.provider.Settings")
+    _start_settings_intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                           with_package=True)
 
 
 def open_bluetooth_settings():
     """Open the system Bluetooth settings page."""
     if platform != "android":
         return
-    try:
-        from jnius import autoclass
-        activity = autoclass("org.kivy.android.PythonActivity").mActivity
-        Intent = autoclass("android.content.Intent")
-        Settings = autoclass("android.provider.Settings")
-        intent = Intent(Settings.ACTION_BLUETOOTH_SETTINGS)
-        intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-        activity.startActivity(intent)
-    except Exception as e:
-        log.exception(f"open_bluetooth_settings failed: {e}")
+    from jnius import autoclass
+    Settings = autoclass("android.provider.Settings")
+    _start_settings_intent(Settings.ACTION_BLUETOOTH_SETTINGS)
 
 
-# ---------------------------------------------------------------------------
-# buildozer.spec note — neverForLocation lives in the manifest:
-#
-#   android.permissions = BLUETOOTH_SCAN,BLUETOOTH_CONNECT,ACCESS_FINE_LOCATION
-#   android.api = 34
-#   android.minapi = 21
-#
-# Then patch the manifest to add the attribute (buildozer doesn't expose it
-# directly). Two ways:
-#
-#   1) Simple: add a build hook to buildozer.spec:
-#        p4a.hook = hooks.py
-#      and in hooks.py:
-#        def before_apk_build(toolchain):
-#            manifest = toolchain.ctx.android_manifest_path
-#            ... replace BLUETOOTH_SCAN line with
-#                <uses-permission android:name="android.permission.BLUETOOTH_SCAN"
-#                                 android:usesPermissionFlags="neverForLocation" />
-#
-#   2) Newer buildozer supports:
-#        android.manifest.permissions.BLUETOOTH_SCAN = usesPermissionFlags=neverForLocation
-#      (verify against your buildozer version).
-#
-# Without this attribute Android 12+ will ALSO demand ACCESS_FINE_LOCATION
-# for BLE scans even after BLUETOOTH_SCAN is granted.
-# ---------------------------------------------------------------------------
+def open_location_settings():
+    """Open the system location settings page."""
+    if platform != "android":
+        return
+    from jnius import autoclass
+    Settings = autoclass("android.provider.Settings")
+    _start_settings_intent(Settings.ACTION_LOCATION_SOURCE_SETTINGS)

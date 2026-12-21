@@ -17,8 +17,12 @@ COLOR_DANGER      = (1.00, 0.35, 0.35, 1)
 COLOR_TEXT        = (0.95, 0.97, 1.00, 1)
 COLOR_TEXT_DIM    = (0.65, 0.70, 0.78, 1)
 
-# ---------- Layout metrics (already density-scaled) ----------
-HEADER_HEIGHT          = dp(56)
+# ---------- Layout metrics (already density-scaled, i.e. pixels) ----------
+# The header's real height is HEADER_CONTENT_HEIGHT + safe_top; the screen
+# computes that (RadarScreen.header_height).
+HEADER_CONTENT_HEIGHT  = dp(56)
+HEADER_HEIGHT          = HEADER_CONTENT_HEIGHT      # backwards-compatible alias
+STATUS_ROW_HEIGHT      = dp(24)
 FILTER_BAR_HEIGHT      = dp(48)
 LIST_COLLAPSED_HEIGHT  = dp(44)   # toggle handle only
 LIST_EXPANDED_HEIGHT   = dp(240)  # handle + list body
@@ -29,14 +33,18 @@ DEFAULT_SAFE_BOTTOM = dp(20)   # gesture / navigation bar
 
 
 def _query_android_insets():
-    """Return (top_dp, bottom_dp) from Android resources, or None."""
+    """Return (top_px, bottom_px) from Android resources, or None.
+
+    Values are RAW PIXELS on purpose: Kivy lays everything out in pixels,
+    and `dp()` also returns pixels. Returning Android dp here (as an earlier
+    version did) made the insets roughly `density` times too small.
+    """
     if platform != "android":
         return None
     try:
         from jnius import autoclass  # type: ignore
         activity = autoclass("org.kivy.android.PythonActivity").mActivity
         res = activity.getResources()
-        density = res.getDisplayMetrics().density or 1.0
 
         top_px = 0
         sb_id = res.getIdentifier("status_bar_height", "dimen", "android")
@@ -48,18 +56,18 @@ def _query_android_insets():
         if nb_id > 0:
             bot_px = res.getDimensionPixelSize(nb_id)
 
-        return (top_px / density, bot_px / density)
+        return (float(top_px), float(bot_px))
     except Exception:
         return None
 
 
 def compute_safe_area():
-    """Return (top, bottom) insets in dp with sane minimums."""
+    """Return (top, bottom) insets in pixels with sane minimums."""
     queried = _query_android_insets()
     if queried is None:
         return DEFAULT_SAFE_TOP, DEFAULT_SAFE_BOTTOM
-    top_dp, bottom_dp = queried
+    top_px, bottom_px = queried
     # Some ROMs report 0 while a bar is still visible — enforce a floor.
-    top    = max(top_dp,    DEFAULT_SAFE_TOP    * 0.5)
-    bottom = max(bottom_dp, DEFAULT_SAFE_BOTTOM * 0.5)
+    top    = max(top_px,    DEFAULT_SAFE_TOP    * 0.5)
+    bottom = max(bottom_px, DEFAULT_SAFE_BOTTOM * 0.5)
     return top, bottom
